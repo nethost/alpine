@@ -138,7 +138,7 @@ EOF
         fi
       fi
 
-       print_start "[logship] Starting fluent-bit ${FLUENTBIT_VERSION}"
+       print_start "[logship] Starting $(fluent-bit --version | head -n 1)"
        output_on
        silent exec fluent-bit -c /etc/fluent-bit/fluent-bit.conf
     ;;

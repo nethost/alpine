@@ -4,182 +4,136 @@ source /assets/functions/00-container
 output_off
 prepare_service single
 PROCESS_NAME="monitoring"
+set -e
 
-## Legacy
-if var_false "${ENABLE_ZABBIX}"; then CONTAINER_ENABLE_MONITORING=FALSE ; fi
+if var_false "${ENABLE_ZABBIX}"; then CONTAINER_ENABLE_MONITORING=FALSE; fi
 if var_true "${ENABLE_ZABBIX}"; then
     CONTAINER_ENABLE_MONITORING=TRUE
     CONTAINER_MONITORING_BACKEND=zabbix
 fi
-##
 
-if var_true "${CONTAINER_ENABLE_MONITORING}" ; then
-    case "${CONTAINER_MONITORING_BACKEND,,}" in
-        "zabbix" )
-            print_debug "Using Zabbix Backend"
-            os=$(cat /etc/os-release |grep ^ID= | cut -d = -f2)
-            if var_true "${DEBUG_MODE}" ; then
-                ZABBIX_DEBUGLEVEL=4
+# Reconcile only this image's rules, including on a warm start with monitoring disabled.
+sudo_policy=/etc/sudoers.d/nethost-zabbix
+doas_policy=/etc/doas.d/nethost-zabbix.conf
+runtime_psk=/run/nethost-zabbix/agent.psk
+rm -f "$sudo_policy" "$doas_policy" "$runtime_psk"
+
+if var_true "${CONTAINER_ENABLE_MONITORING}"; then
+    if [[ "${CONTAINER_MONITORING_BACKEND,,}" != zabbix ]]; then
+        print_error "Unknown monitoring backend: ${CONTAINER_MONITORING_BACKEND}"
+        exit 1
+    fi
+
+    case "${ZABBIX_AGENT_TYPE,,}" in
+        1|classic|c|legacy|old) agent_type=classic ;;
+        2|m|n|modern|new) agent_type=modern ;;
+        *) print_error "Unknown Zabbix agent type: ${ZABBIX_AGENT_TYPE}"; exit 1 ;;
+    esac
+
+    if var_true "${DEBUG_MODE}"; then ZABBIX_DEBUGLEVEL=4; fi
+    if var_true "${ZABBIX_USER_DOAS}" || var_true "${ZABBIX_USER_SUDO}"; then
+        if ! [[ "$ZABBIX_USER" =~ ^[a-zA-Z_][a-zA-Z0-9_-]*$ ]] || ! id "$ZABBIX_USER" >/dev/null; then
+            print_error "A valid local account is required for the package update permission"
+            exit 1
+        fi
+    fi
+    refresh_packages=""
+    apk_cache=--no-cache
+    if var_true "${ZABBIX_USER_SUDO}"; then
+        (umask 0227; printf '%s ALL=(root) NOPASSWD: /sbin/apk update\n' "$ZABBIX_USER" > "$sudo_policy")
+        apk_cache=--no-network
+        refresh_packages="sudo -n /sbin/apk update >/dev/null && "
+    fi
+    if var_true "${ZABBIX_USER_DOAS}"; then
+        (umask 0277; printf 'permit nopass %s as root cmd /sbin/apk args update\n' "$ZABBIX_USER" > "$doas_policy")
+        apk_cache=--no-network
+        refresh_packages="doas -n /sbin/apk update >/dev/null && "
+    fi
+
+    config="${ZABBIX_CONFIG_PATH%/}/${ZABBIX_CONFIG_FILE}"
+    mkdir -p "${config}.d"
+    if [[ "${ZABBIX_SETUP_TYPE,,}" == auto ]]; then
+        transform_file_var ZABBIX_SERVER ZABBIX_SERVER_ACTIVE
+        set +x
+        transform_file_var ZABBIX_ENCRYPT_PSK_ID ZABBIX_ENCRYPT_PSK_KEY
+        tls_psk=""
+        if [[ -n "$ZABBIX_ENCRYPT_PSK_ID" || -n "$ZABBIX_ENCRYPT_PSK_KEY" || -n "$ZABBIX_ENCRYPT_PSK_FILE" ]]; then
+            if [[ -z "$ZABBIX_ENCRYPT_PSK_ID" || ( -z "$ZABBIX_ENCRYPT_PSK_KEY" && -z "$ZABBIX_ENCRYPT_PSK_FILE" ) ]]; then
+                print_error "Zabbix PSK requires an identity and either a key or a key file"
+                exit 1
             fi
-
-            if var_true "${ZABBIX_USER_SUDO}" ; then
-                grant_sudo zabbix
-            fi
-
-            if var_true "${ZABBIX_USER_DOAS}" ; then
-                grant_doas zabbix
-            fi
-
-            if [ -n "${ZABBIX_ENCRYPT_PSK_ID}" ] || [ -n "${ZABBIX_ENCRYPT_PSK_KEY}" ] || [ -n "${ZABBIX_ENCRYPT_PSK_FILE}" ] ; then
-                transform_file_var \
-                                ZABBIX_ENCRYPT_PSK_ID \
-                                ZABBIX_ENCRYPT_PSK_KEY
-
-                print_debug "Zabbix Agent - Using PSK Encryption"
-                if [ ! -n "${ZABBIX_ENCRYPT_PSK_FILE}" ] && [ ! -n "${ZABBIX_ENCRYPT_PSK_KEY}" ] ; then
-                    print_error "You've selected Zabbix Agent PSK Encryption but haven't supplied a file or a Key!"
+            psk_path="$runtime_psk"
+            if [[ -n "$ZABBIX_ENCRYPT_PSK_FILE" ]]; then
+                psk_source="$ZABBIX_ENCRYPT_PSK_FILE"
+                if [[ "$psk_source" != /* ]]; then psk_source="${ZABBIX_CERT_PATH%/}/$psk_source"; fi
+                if [[ ! -f "$psk_source" || ! -s "$psk_source" ]]; then
+                    print_error "Zabbix PSK file is missing or empty"
                     exit 1
                 fi
-
-                if [ ! -n "${ZABBIX_ENCRYPT_PSK_FILE}" ] && [ -n "${ZABBIX_ENCRYPT_PSK_KEY}" ] ; then
-                    print_debug "Zabbix Agent - Only have PSK via ENV Var (Automated creation of file)"
-                    # libressl/openssl rand -hex 32 = 256bit
-                    mkdir -p "${ZABBIX_CERT_PATH}"
-                    ZABBIX_ENCRYPT_PSK_FILE="zabbix_agent.psk"
-                    echo "${ZABBIX_ENCRYPT_PSK_KEY}" > "${ZABBIX_CERT_PATH}"/"${ZABBIX_ENCRYPT_PSK_FILE}"
+                # Use an agent-owned private file directly when its parent directories are accessible.
+                if [[ "$(stat -Lc %u "$psk_source")" == "$(id -u "$ZABBIX_USER")" &&
+                      "$(stat -Lc %a "$psk_source")" =~ ^(400|600)$ ]] &&
+                    s6-setuidgid "$ZABBIX_USER" test -r "$psk_source"; then
+                    psk_path="$psk_source"
                 fi
-
-                chmod -f 0600 "${ZABBIX_CERT_PATH}"/"${ZABBIX_ENCRYPT_PSK_FILE}"
-                chown -f -R "${ZABBIX_USER}" "${ZABBIX_CERT_PATH}"
-        tls_psk=$(cat<<EOF
-TLSConnect=psk
-TLSPSKIdentity=${ZABBIX_ENCRYPT_PSK_ID}
-TLSPSKFile=${ZABBIX_CERT_PATH}/${ZABBIX_ENCRYPT_PSK_FILE}
-EOF
-                )
+            fi
+            if [[ "$psk_path" == "$runtime_psk" ]]; then
+                install -d -o root -g root -m 0755 /run/nethost-zabbix
+                psk_tmp=$(mktemp "${runtime_psk}.XXXXXX")
+                trap 'rm -f "$psk_tmp"' EXIT
+                if [[ -n "$ZABBIX_ENCRYPT_PSK_FILE" ]]; then
+                    cat "$psk_source" > "$psk_tmp"
+                else
+                    printf '%s\n' "$ZABBIX_ENCRYPT_PSK_KEY" > "$psk_tmp"
                 fi
+                chown "$ZABBIX_USER" "$psk_tmp"
+                mv -f "$psk_tmp" "$psk_path"
+                trap - EXIT
+            fi
+            tls_psk=$(printf 'TLSAccept=psk\nTLSConnect=psk\nTLSPSKIdentity=%s\nTLSPSKFile=%s' "$ZABBIX_ENCRYPT_PSK_ID" "$psk_path")
+        fi
 
-                transform_file_var ZABBIX_SERVER
-
-                case "${ZABBIX_AGENT_TYPE,,}" in
-                    "1" | "classic" | "c" | "legacy" | "old" )
-                        logship_version="classic"
-                        if [ "${ZABBIX_SETUP_TYPE,,}" = "auto" ] ; then
-                            print_debug "Configuring Zabbix classic Agent"
-            cat <<EOF > "${ZABBIX_CONFIG_PATH}"/"${ZABBIX_CONFIG_FILE}"
-# Custom Generated Zabbix Agent configuration for version 1. If you want to use your own config set 'ZABBIX_SETUP_TYPE=MANUAL'
-# Generated on $(TZ=${TIMEZONE} date +'%Y-%m-%d %H:%M:%S %Z')
-
-AllowKey=system.run[${ZABBIX_REMOTECOMMANDS_ALLOW}]
-AllowRoot=${ZABBIX_ALLOW_ROOT}
+        # Zabbix denies all system.run keys by default. Narrow denials take precedence over explicit allows.
+        {
+            printf '# Generated at container startup. Set ZABBIX_SETUP_TYPE=MANUAL to supply your own configuration.\n'
+            if [[ -n "$ZABBIX_REMOTECOMMANDS_DENY" ]]; then printf 'DenyKey=system.run[%s]\n' "$ZABBIX_REMOTECOMMANDS_DENY"; fi
+            if [[ -n "$ZABBIX_REMOTECOMMANDS_ALLOW" ]]; then printf 'AllowKey=system.run[%s]\n' "$ZABBIX_REMOTECOMMANDS_ALLOW"; fi
+            if [[ -n "$ZABBIX_SERVER_ACTIVE" ]]; then printf 'ServerActive=%s\n' "$ZABBIX_SERVER_ACTIVE"; fi
+            if [[ "$agent_type" == classic ]]; then
+                printf 'AllowRoot=%s\nStartAgents=%s\nUser=%s\n' "$ZABBIX_ALLOW_ROOT" "$ZABBIX_START_AGENTS" "$ZABBIX_USER"
+                printf 'MaxLinesPerSecond=%s\nLogRemoteCommands=%s\n' "$ZABBIX_MAXLINES_SECOND" "$ZABBIX_REMOTECOMMANDS_LOG"
+            else
+                printf 'ControlSocket=%s\nStatusPort=%s\n' "$ZABBIX_SOCKET" "$ZABBIX_STATUS_PORT"
+            fi
+            cat <<CONFIG
 BufferSend=${ZABBIX_BUFFER_SEND}
 BufferSize=${ZABBIX_BUFFER_SIZE}
 DebugLevel=${ZABBIX_DEBUGLEVEL}
 Hostname=${ZABBIX_HOSTNAME}
 ListenIP=${ZABBIX_LISTEN_IP}
 ListenPort=${ZABBIX_LISTEN_PORT}
-LogFile=${ZABBIX_AGENT_LOG_PATH}/${ZABBIX_AGENT_LOG_FILE}
+LogFile=${ZABBIX_AGENT_LOG_PATH%/}/${ZABBIX_AGENT_LOG_FILE}
 LogFileSize=${ZABBIX_LOG_FILE_SIZE}
-LogRemoteCommands=${ZABBIX_REMOTECOMMANDS_LOG}
-MaxLinesPerSecond=${ZABBIX_MAXLINES_SECOND}
 PidFile=${ZABBIX_PID}
 RefreshActiveChecks=${ZABBIX_REFRESH_ACTIVE_CHECKS}
 Server=${ZABBIX_SERVER}
-ServerActive=${ZABBIX_SERVER_ACTIVE}
-StartAgents=${ZABBIX_START_AGENTS}
-User=${ZABBIX_USER}
 ${tls_psk}
-Include=${ZABBIX_CONFIG_PATH}/${ZABBIX_CONFIG_FILE}.d/*.conf
-EOF
-                        else
-                            print_debug "Skipping Configuring Zabbix classic Agent"
-                        fi
-                    ;;
-                    "2" | "m" | "n" | "modern" | "new" )
-                        case ${os} in
-                            "alpine" )
-                                osver=$(cat /etc/os-release | grep VERSION_ID | cut -d = -f 2 | cut -d . -f 2 | cut -d _ -f 1)
-                                if [ "${osver}" -ge 11 ] || [ "$osver" = "edge" ] || [ "$osver" = "17*" ]; then
-                                    print_debug "We are using newer than Alpine 3.11 to be able to use the Zabbix Modern client.."
-                                else
-                                    print_error "Sorry, Modern version not available for this images version (Alpine 3.11 + only)"
-                                    exit 1
-                                fi
-                            ;;
-                        esac
-                        logship_version="modern"
-                        if [ "${ZABBIX_SETUP_TYPE,,}" = "auto" ] ; then
-                            print_debug "Configuring Zabbix modern Agent"
-            cat <<EOF > "${ZABBIX_CONFIG_PATH}"/"${ZABBIX_CONFIG_FILE}"
-# Custom Generated Zabbix Agent configuration for version 2 If you want to use your own config set 'ZABBIX_SETUP_TYPE=MANUAL'
-# Generated on $(TZ=${TIMEZONE} date +'%Y-%m-%d %H:%M:%S %Z')
+Include=${config}.d/*.conf
+CONFIG
+        } > "$config"
+    fi
 
-AllowKey=system.run[${ZABBIX_REMOTECOMMANDS_ALLOW}]
-BufferSend=${ZABBIX_BUFFER_SEND}
-BufferSize=${ZABBIX_BUFFER_SIZE}
-ControlSocket=${ZABBIX_SOCKET}
-DebugLevel=${ZABBIX_DEBUGLEVEL}
-Hostname=${ZABBIX_HOSTNAME}
-ListenPort=${ZABBIX_LISTEN_PORT}
-LogFile=${ZABBIX_AGENT_LOG_PATH}/${ZABBIX_AGENT_LOG_FILE}
-LogFileSize=${ZABBIX_LOG_FILE_SIZE}
-RefreshActiveChecks=${ZABBIX_REFRESH_ACTIVE_CHECKS}
-Server=${ZABBIX_SERVER}
-ServerActive=${ZABBIX_SERVER_ACTIVE}
-StatusPort=${ZABBIX_STATUS_PORT}
-PidFile=${ZABBIX_PID}
-${tls_psk}
-Include=${ZABBIX_CONFIG_PATH}/${ZABBIX_CONFIG_FILE}.d/*.conf
-EOF
-                        else
-                            print_debug "Skipping Configuring Zabbix modern Agent"
-                        fi
-                    ;;
-                esac
-
-                if [ -n "${ZABBIX_REMOTECOMMANDS_DENY}" ]; then
-                    echo "DenyKey=system.run[${ZABBIX_REMOTECOMMANDS_DENY}]" >> "${ZABBIX_CONFIG_PATH}"/"${ZABBIX_CONFIG_FILE}"
-                fi
-
-                print_debug "Zabbix Agent - Generating Collection Configuration"
-                case ${os} in
-                    "alpine" )
-                        updated_packages="UserParameter=packages.upgradable,doas apk update >/dev/null && apk version | sed '/Installed/d' | wc -l"
-                    ;;
-                    "debian" | "ubuntu" )
-                        updated_packages="UserParameter=packages.upgradable,doas apt-get update >/dev/null && doas aptitude search '~U' | wc -l"
-                    ;;
-                esac
-
-                mkdir -p "${ZABBIX_CONFIG_PATH}"/"${ZABBIX_CONFIG_FILE}".d
-      cat <<EOF > "${ZABBIX_CONFIG_PATH}"/"${ZABBIX_CONFIG_FILE}".d/tiredofit-container_agent.conf
-# Zabbix Container Agent Configuration - Automatically Generated based on Operating System
-# Find Companion Zabbix Server Templates at https://github.com/tiredofit/docker-alpine or https://github.com/tiredofit/docker-debian
+    cat <<CONFIG > "${config}.d/tiredofit-container_agent.conf"
 # Autoregister=toica
-
-## Report on Container OS
 UserParameter=agent.os,grep "PRETTY_NAME" /etc/os-release | cut -d '"' -f2
-
-## Report on packages that are available to be upgraded
-${updated_packages}
-EOF
-
-                mkdir -p "${ZABBIX_AGENT_LOG_PATH}"
-                chown -R "${ZABBIX_USER}":root "${ZABBIX_AGENT_LOG_PATH}"
-                chown -R "${ZABBIX_USER}":root "${ZABBIX_CONFIG_PATH}"
-                chown -R "${ZABBIX_USER}":root /var/lib/zabbix
-                chmod 775 "${ZABBIX_CONFIG_PATH}"
-                create_logrotate zabbix-agent "${ZABBIX_AGENT_LOG_PATH}"/"${ZABBIX_AGENT_LOG_FILE}" zabbix-agent-${logship_version} "${ZABBIX_USER}" root
-                print_notice "Container configured for monitoring with '${CONTAINER_MONITORING_BACKEND} ${ZABBIX_AGENT_TYPE}'"
-            ;;
-            * )
-                print_error "Unknown Monitoring Backend"
-                exit 1
-            ;;
-    esac
+UserParameter=packages.upgradable,${refresh_packages}packages=\$(/sbin/apk ${apk_cache} list --upgradable) || exit 1; printf '%s\n' "\$packages" | awk 'NF { n++ } END { print n+0 }'
+CONFIG
+    mkdir -p "${ZABBIX_AGENT_LOG_PATH}" /var/lib/zabbix/run
+    chown "${ZABBIX_USER}" "${ZABBIX_AGENT_LOG_PATH}" /var/lib/zabbix/run
+    create_logrotate zabbix-agent "${ZABBIX_AGENT_LOG_PATH%/}/${ZABBIX_AGENT_LOG_FILE}" "zabbix-agent-${agent_type}" "${ZABBIX_USER}" root
+    print_notice "Container configured for monitoring with Zabbix ${agent_type}"
 else
     service_stop "$(basename "$0")"
 fi
-
 liftoff
 output_on

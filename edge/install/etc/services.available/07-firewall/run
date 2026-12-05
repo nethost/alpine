@@ -12,12 +12,13 @@ liftoff
 print_debug "Sleeping for '${FAIL2BAN_STARTUP_DELAY}' seconds before starting Fail2ban to make sure logs are popualated"
 sleep ${FAIL2BAN_STARTUP_DELAY}
 
+runtime_config=$(cat /tmp/.container/fail2ban-config) || exit 1
 print_start "Starting Fail2ban"
 
 if [ "${FAIL2BAN_LOG_TYPE,,}" = "file" ] ; then
     output_on
-    silent exec fail2ban-server -f
+    silent exec fail2ban-server -c "$runtime_config" -f
 else
     output_on
-    exec fail2ban-server -f
+    exec fail2ban-server -c "$runtime_config" -f
 fi

@@ -1,57 +1,44 @@
-## About
+# nethost/alpine:edge
 
-Dockerfile to build an [alpine](https://www.alpinelinux.org/) linux container image.
-
-- [s6 overlay](https://github.com/just-containers/s6-overlay) enabled for PID 1 init capabilities.
-- [zabbix-agent](https://zabbix.org) (Classic and Modern) for individual container monitoring.
-- Scheduling via cron with other helpful tools (bash, curl, less, logrotate, nano, vi) for easier management.
-- Messaging ability via MSMTP enabled to send mail from container to external SMTP server.
-- Firewall included with capabilities of monitoring logs to block remote hosts via [Fail2ban](https://github.com/fail2ban/fail2ban)
-- Logshipping capabilities to remote log analysis servers via [Fluent-Bit](https://github.com/fluent/fluent-bit)
-- Ability to update User ID and Group ID permissions dynamically.
-
-## Prerequisites and Assumptions
-
-No prerequisites required
+The rolling Alpine image runs s6 as PID 1 and includes cron, msmtp, Zabbix, Fluent Bit and Fail2ban. The configuration below applies to the `edge` tag. For a minimal shell image, see the [numbered tags](../README.md).
 
 ## Installation
 
-### Build from Source
+Pull the published image from Docker Hub.
 
-Clone this repository and build the image with `docker build <arguments> (imagename) .`
-
-### Prebuilt Images
-
-Builds of the image are available on [Docker Hub](https://hub.docker.com/r/tiredofit/alpine)
-
-```bash
-docker pull docker.io/tiredofdit/alpine:(imagetag)
+```sh
+docker pull nethost/alpine:edge
 ```
 
-Builds of the image are also available on the [Github Container Registry](https://github.com/tiredofit/docker-alpine/pkgs/container/docker-alpine)
+To build this checkout for the local platform, run the following command from the repository root.
 
+```sh
+docker build -t nethost/alpine:edge ./edge
 ```
-docker pull nethost/docker-alpine:edge
+
+For publishing both Linux AMD64 and ARM64 variants, see the [release command](../README.md#publish-a-tag).
+
+### Verify a local build
+
+From the repository root, run each check in a fresh container.
+
+```sh
+docker run --rm -v "$PWD/tests:/tests:ro" nethost/alpine:edge /bin/sh /tests/edge-smoke.sh
+docker run --rm -v "$PWD/tests:/tests:ro" --entrypoint /bin/bash nethost/alpine:edge /tests/edge-cron.sh
+docker run --rm -v "$PWD/tests:/tests:ro" --entrypoint /bin/sh nethost/alpine:edge /tests/edge-security.sh
 ```
 
-The following image tags are available along with their tagged release based on what's written in the [Changelog](CHANGELOG.md):
+### Dependency versions
 
-| Alpine version | Tag     |
-| -------------- | ------- |
-| `edge`         | `:edge` |
-| `3.18`         | `:3.18` |
+The build installs signed Alpine packages. Fluent Bit comes from Alpine’s `edge/testing` repository on AMD64 and ARM64. The optional build arguments `DOAS_VERSION`, `FLUENTBIT_VERSION`, `S6_OVERLAY_VERSION`, `YQ_VERSION` and `ZABBIX_VERSION` constrain the package versions that `apk` selects. For example, `--build-arg YQ_VERSION=4.54` selects an available 4.54.x release. Leaving an argument unset selects the repository version.
 
-#### Multi Architecture
+These values are build-time inputs. For scripts that previously read them from the container environment, query the installed packages instead.
 
-Images are built primarily for `amd64` architecture, and may also include builds for `arm/v8`, `arm64` and others. These variants are all unsupported.
+```sh
+apk list --installed doas fluent-bit s6-overlay yq-go zabbix-agent
+```
 
 ## Configuration
-
-### Quick Start
-
-Utilize this image as a base for further builds. Please visit the [s6 overlay repository](https://github.com/just-containers/s6-overlay) for
-instructions on how to enable the S6 init system when using this base or look at some of my other images
-which use this as a base.
 
 ### Persistent Storage
 
@@ -96,7 +83,7 @@ Variables showing an 'x' under the `_FILE` column can be used for storing the in
 | `CONTAINER_NAME`                      | Used for setting entries in Monnitoring and Log Shipping                                                                              | (hostname)                         |
 | `CONTAINER_POST_INIT_COMMAND`         | If you wish to execute a command in the container after all services have initialized enter it here. Seperate multiple by commas      |                                    |
 | `CONTAINER_POST_INIT_SCRIPT`          | If you wish to execute a script in the container after all services have initialized enter the path here. Seperate multiple by commas |                                    |
-| `TIMEZONE`                            | Set Timezone                                                                                                                          | `Etc/GMT`                          |
+| `TIMEZONE` | Container timezone | `Asia/Shanghai` |
 
 #### Scheduling Options
 
@@ -105,7 +92,7 @@ The image has capability of executing tasks at differnt times of the day. It fol
 | Parameter                       | Description                         | Default          |
 | ------------------------------- | ----------------------------------- | ---------------- |
 | `CONTAINER_ENABLE_SCHEDULING`   | Enable Scheduled Tasks              | `TRUE`           |
-| `CONTAINR_SCHEDULING_BACKEND`   | What scheduling tool to use `cron`  | `cron`           |
+| `CONTAINER_SCHEDULING_BACKEND`   | What scheduling tool to use `cron`  | `cron`           |
 | `CONTAINER_SCHEDULING_LOCATION` | Where to read task files            | `/assets/cron/`  |
 | `SCHEDULING_LOG_TYPE`           | Log Type `FILE`                     | `FILE`           |
 | `SCHEDULING_LOG_LOCATION`       | Log File Location                   | `/var/log/cron/` |
@@ -119,9 +106,7 @@ There are two ways to add jobs to be triggered via cron. One is to drop files in
 | --------- | ------------------------------------------------------ | ------- |
 | `CRON_*`  | Name of the job value of the time and output to be run | ``      |
 
-Example: `CRON_HELLO="* * * * * echo 'hello' > /tmp/hello.log`
-
-Since you can't really disable environment variables in Docker if they are baked into parent Docker images, you can override a baked in Cron command with your own values, or to disable it entirely set the value to `FALSE` eg `CRON_HELLO=FALSE`.
+For example, `CRON_HELLO="* * * * * echo 'mode=clean' > /tmp/hello.log"` schedules a job every minute. Set `CRON_HELLO=FALSE` to disable a default job. BusyBox crond treats a literal `#` as the start of a comment, even inside quotes. Put commands that need that character in a shell script and schedule the script.
 
 #### Messaging Options
 
@@ -150,9 +135,6 @@ See the [MSMTP Configuration Options](https://marlam.de/msmtp/msmtp.html) for fu
 | `SMTP_TLSCERTCHECK` | Check remote certificate | `FALSE` | |
 | `SMTP_ALLOW_FROM_OVERRIDE` | SMTP Allow From Override | `` | |
 
-See The [Official Zabbix Agent Documentation](https://www.zabbix.com/documentation/5.4/manual/appendix/config/zabbix_agentd)
-for information about the following Zabbix values.
-
 #### Monitoring Options
 
 This image includes the capability of using agents inside the image to monitor metrics from applications. Presently at this time it only supports Zabbix as a monitoring platform, however is extendable to other platforms with little effort.
@@ -160,52 +142,59 @@ This image includes the capability of using agents inside the image to monitor m
 | Parameter                     | Description                                  | Default  |
 | ----------------------------- | -------------------------------------------- | -------- |
 | `CONTAINER_ENABLE_MONITORING` | Enable Monitoring of applications or metrics | `TRUE`   |
-| `CONTAINR_MONITORING_BACKEND` | What monitoring agent to use `zabbix`        | `zabbix` |
+| `CONTAINER_MONITORING_BACKEND` | What monitoring agent to use `zabbix`        | `zabbix` |
 
 ##### Zabbix Options
 
-This image comes with Zabbix Agent 1 (Classic or C compiled) and Zabbix Agent 2 (Modern, or Go compiled). See which variables work for each version and make your agent choice. Drop files in `/etc/zabbix/zabbix_agentd.conf.d` to setup your metrics. The environment variables below only affect the system end of the configuration. If you wish to use your own system configuration without these variables, change `ZABBIX_SETUP_TYPE` to `MANUAL`
+The default agent accepts passive checks from loopback. Set `ZABBIX_SERVER` to the address of your monitoring server or proxy to allow remote passive checks. Set `ZABBIX_SERVER_ACTIVE` to the server or proxy address to enable active checks. Remote commands and privileged package index refreshes are disabled by default. Enabling both Zabbix and Fail2ban permits the agent to read jail metrics through a separate, command-specific sudo rule. [Fail2ban options](#fail2ban-options)
+
+When upgrading a deployment that persists `/etc/sudoers` or `/etc/doas.conf`, remove any old rule granting Zabbix unrestricted passwordless access. These mounted policy files survive container replacement. If an earlier image made a PSK readable by other accounts, rotate the key on the agent and its server or proxy.
+
+To use a TLS pre-shared key, set `ZABBIX_ENCRYPT_PSK_ID` and supply the key via `ZABBIX_ENCRYPT_PSK_KEY_FILE`, `ZABBIX_ENCRYPT_PSK_FILE`, or `ZABBIX_ENCRYPT_PSK_KEY`. A relative `ZABBIX_ENCRYPT_PSK_FILE` resolves under `ZABBIX_CERT_PATH`. A read-only secret can stay owned by root. The agent uses a private runtime copy when needed. Both incoming and outgoing checks use TLS with the configured key.
+
+Put custom metric definitions in `/etc/zabbix/zabbix_agentd.conf.d`. To supply the complete agent configuration, set `ZABBIX_SETUP_TYPE=MANUAL`.
 
 | Parameter                            | Description                                                                                   | Default                  | 1   | 2   | `_FILE` |
 | ------------------------------------ | --------------------------------------------------------------------------------------------- | ------------------------ | --- | --- | ------- |
 | `ZABBIX_SETUP_TYPE`                  | Automatically generate configuration based on these variables `AUTO` or `MANUAL`              | `AUTO`                   | x   | x   |         |
-| `ZABBIX_AGENT_TYPE`                  | Which version of Zabbix Agent to load `1` or `2`                                              | 1                        | N/A | N/A |         |
+| `ZABBIX_AGENT_TYPE` | Agent implementation, `classic` or `modern` | `modern` | N/A | N/A |  |
 | `ZABBIX_AGENT_LOG_PATH`              | Log File Path                                                                                 | `/var/log/zabbix/agent/` | x   | x   |         |
 | `ZABBIX_AGENT_LOG_FILE`              | Logfile name                                                                                  | `zabbix_agentd.log`      | x   | x   |         |
 | `ZABBIX_CERT_PATH`                   | Zabbix Certificates Path                                                                      | `/etc/zabbix/certs/`     | x   | x   |         |
-| `ZABBIX_ENABLE_AUTOREGISTRATION`     | Use internal routine for Agent autoregistration based on config files with # Autoregister tag | `TRUE`                   | x   | x   |         |
-| `ZABBIX_ENABLE_AUTOREGISTRATION_DNS` | Register with DNS name instead of IP Address when autoregistering                             | `TRUE`                   | x   | x   |         |
-| `ZABBIX_AUTOREGISTRATION_DNS_NAME`   | (optional) DNS Name to provide for auto register. Uses `CONTAINER_NAME` as default            | `$CONTAINER_NAME`        | x   | x   |         |
-| `ZABBIX_AUTOREGISTRATION_DNS_SUFFIX` | If you want to append something after the generated DNS Name                                  | ``                       | x   | x   |         |
+| `ZABBIX_ENABLE_AUTOREGISTER`     | Use internal routine for Agent autoregistration based on config files with # Autoregister tag | `TRUE`                   | x   | x   |         |
+| `ZABBIX_ENABLE_AUTOREGISTER_DNS` | Register with DNS name instead of IP Address when autoregistering                             | `TRUE`                   | x   | x   |         |
+| `ZABBIX_AUTOREGISTER_DNS_NAME`   | (optional) DNS Name to provide for auto register. Uses `CONTAINER_NAME` as default            | `$CONTAINER_NAME`        | x   | x   |         |
+| `ZABBIX_AUTOREGISTER_SUFFIX` | If you want to append something after the generated DNS Name                                  | ``                       | x   | x   |         |
 | `ZABBIX_ENCRYPT_PSK_ID`              | Zabbix Encryption PSK ID                                                                      | ``                       | x   | x   | x       |
 | `ZABBIX_ENCRYPT_PSK_KEY`             | Zabbix Encryption PSK Key                                                                     | ``                       | x   | x   | x       |
 | `ZABBIX_ENCRYPT_PSK_FILE`            | Zabbix Encryption PSK File (If not using above env var)                                       | ``                       | x   | x   |         |
 | `ZABBIX_LOG_FILE_SIZE`               | Logfile size                                                                                  | `0`                      | x   | x   |         |
 | `ZABBIX_DEBUGLEVEL`                  | Debug level                                                                                   | `1`                      | x   | x   |         |
-| `ZABBIX_REMOTECOMMANDS_ALLOW`        | Enable remote commands                                                                        | `*`                      | x   | x   |         |
+| `ZABBIX_REMOTECOMMANDS_ALLOW` | Allowed `system.run` command pattern | Empty | x | x |  |
 | `ZABBIX_REMOTECOMMANDS_DENY`         | Deny remote commands                                                                          | ``                       | x   | x   |         |
 | `ZABBIX_REMOTECOMMANDS_LOG`          | Enable remote commands Log (`0`/`1`)                                                          | `1`                      | x   | ``  |         |
-| `ZABBIX_SERVER`                      | Allow connections from Zabbix server IP                                                       | `0.0.0.0/0`              | x   | x   |         |
-| `ZABBIX_STATUS_PORT`                 | Agent will listen to this port for status requests (http://localhost:port/status)             | `10050`                  | ``  | x   |         |
+| `ZABBIX_SERVER` | Allowed passive-check server or proxy addresses | `127.0.0.1` | x | x | x |
+| `ZABBIX_STATUS_PORT` | Port for agent status requests | `8050` | `` | x |  |
 | `ZABBIX_LISTEN_PORT`                 | Zabbix Agent listening port                                                                   | `10050`                  | x   | x   |         |
 | `ZABBIX_LISTEN_IP`                   | Zabbix Agent listening IP                                                                     | `0.0.0.0`                | x   | x   |         |
 | `ZABBIX_START_AGENTS`                | How many Zabbix Agents to start                                                               | `1`                      | x   | ``  |         |
-| `ZABBIX_SERVER_ACTIVE`               | Server for active checks                                                                      | `zabbix-proxy`           | x   | x   | x       |
+| `ZABBIX_SERVER_ACTIVE` | Server or proxy for active checks | Empty | x | x | x |
 | `ZABBIX_HOSTNAME`                    | Container hostname to report to server                                                        | `$CONTAINER_NAME`        | x   | x   |         |
 | `ZABBIX_REFRESH_ACTIVE_CHECKS`       | Seconds to refresh Active Checks                                                              | `120`                    | x   | x   |         |
 | `ZABBIX_BUFFER_SEND`                 | Buffer Send                                                                                   | `5`                      | x   | x   |         |
 | `ZABBIX_BUFFER_SIZE`                 | Buffer Size                                                                                   | `100`                    | x   | x   |         |
 | `ZABBIX_MAXLINES_SECOND`             | Max Lines Per Second                                                                          | `20`                     | x   | ``  |         |
-| `ZABBIX_SOCKET`                      | Socket for communicating                                                                      | `/tmp/zabbix.sock`       | ``  | x   |         |
-| `ZABBIX_ALLOW_ROOT`                  | Allow running as root                                                                         | `1`                      | x   | ``  |         |
+| `ZABBIX_SOCKET` | Agent 2 control socket | `/var/lib/zabbix/run/zabbix-agent.sock` | `` | x |  |
+| `ZABBIX_ALLOW_ROOT` | Allow the classic agent to run as root | `0` | x | `` |  |
 | `ZABBIX_USER`                        | User to start agent                                                                           | `zabbix`                 | x   | x   |         |
-| `ZABBIX_USER_SUDO`                   | Allow Zabbix user to utilize sudo commands                                                    | `TRUE`                   | x   | x   |         |
+| `ZABBIX_USER_SUDO` | Grant the agent passwordless access to `/sbin/apk update` via sudo | `FALSE` | x | x |  |
+| `ZABBIX_USER_DOAS` | Grant the agent passwordless access to `/sbin/apk update` via doas | `FALSE` | x | x | |
 
-This image supports autoregistering configuration as an Active Agent to a Zabbix Proxy or a Server. It looks in `/etc/zabbix_agent.conf.d/*.conf` for the string `# Autoregister=` and takes these values and adds it to the `HostMetadata` configuration entry automatically wrapped around `:` eg `:application:` . Use it by creating an Auto register rule and search for that string. You can find server templates in this repository in the `[zabbix_templates](zabbix_templates/)` directory.
+To provide metadata for an active agent, put a line such as `# Autoregister=application` in a file matching `/etc/zabbix/zabbix_agentd.conf.d/*.conf`. The generated `HostMetadata` includes `:application:` for use in server-side autoregistration rules. [Server templates](zabbix_templates/)
 
 #### Logging Options
 
-This is work in progress for a larger logging solution. Presently there is functionality to rotate logs on a daily basis, however as this section matures there will be the capability to also ship the logs to an external data warehouse like Loki, or Elastic Search. At present Log shipping is only supported by `fluent-bit` and x86_64 only.
+The image rotates logs daily. Fluent Bit can forward logs on AMD64 and ARM64.
 
 | Parameter                                | Description                                                 | Default      |
 | ---------------------------------------- | ----------------------------------------------------------- | ------------ |
@@ -313,13 +302,15 @@ Instead of relying on environment variables one can put a `iptables-restore` com
 ##### Fail2Ban Options
 
 The container also has the capability should `CONTAINER_ENABLE_FIREWALL=TRUE` be enabled to launch Fail2ban, a process which watches logs for patterns and then blocks the remote host from connecting for a period of time.
-Drop your custom jail configs as \*.conf files in `/etc/fail2ban/jail.d/` and filters in `/etc/fail2ban/filter.d` for them to be parsed at startup. Note the startup delay environment variable to avoid the process failing if no log files exist from a fresh install.
+Place jail templates in `jail.d/*.conf` and filters in `filter.d/` under `FAIL2BAN_CONFIG_PATH`. At startup the container copies the configuration to a private runtime directory and expands environment variables in the jail templates. The source directory can be mounted read-only. Use `FAIL2BAN_STARTUP_DELAY` if the monitored log files take time to appear.
+
+When Fail2ban and Zabbix are both enabled, the Zabbix account can run `/usr/bin/fail2ban-client status --all short` through sudo to read jail metrics. The management socket remains accessible only to root. The separate `ZABBIX_USER_SUDO` and `ZABBIX_USER_DOAS` settings control APK index refreshes.
 
 | Parameter                   | Description                                                                        | Default                                        |
 | --------------------------- | ---------------------------------------------------------------------------------- | ---------------------------------------------- |
 | `CONTAINER_ENABLE_FAIL2BAN` | Enable Firewall Functionality                                                      | `FALSE`                                        |
 | `FAIL2BAN_BACKEND`          | Backend                                                                            | `AUTO`                                         |
-| `FAIL2BAN_CONFIG_PATH`      | Fail2ban Configuration Path                                                        | `/etc/fail2ban/`                               |
+| `FAIL2BAN_CONFIG_PATH`      | Source directory for Fail2ban configuration                                        | `/etc/fail2ban/`                               |
 | `FAIL2BAN_DB_FILE`          | Persistent Database File                                                           | `fail2ban.sqlite3`                             |
 | `FAIL2BAN_DB_PATH`          | Persistent Database Path                                                           | `/data/fail2ban/`                              |
 | `FAIL2BAN_DB_PURGE_AGE`     | Purge entries after how many seconds                                               | `86400`                                        |

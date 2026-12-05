@@ -8,7 +8,7 @@ check_container_initialized
 check_service_initialized init
 liftoff
 
-case "${CONTAINER_MONITORING_BACKEND}" in
+case "${CONTAINER_MONITORING_BACKEND,,}" in
     "zabbix" )
         print_debug "Trying to execute Container Monitoring Backend Zabbix"
         case "${ZABBIX_AGENT_TYPE,,}" in
@@ -27,35 +27,18 @@ case "${CONTAINER_MONITORING_BACKEND}" in
             ;;
         esac
 
-        print_debug "Zabbix Agent - Adding Autoregister Configuration '$(grep -h "# Autoregister=" "${ZABBIX_CONFIG_PATH}"/"${ZABBIX_CONFIG_FILE}".d/*.conf | cut -d = -f2 | xargs | tr " " ":" | sed 's/^/:/' | sed 's/$/:/')'"
-        sed -i "/HostMetadata/d" "${ZABBIX_CONFIG_PATH}"/"${ZABBIX_CONFIG_FILE}"
-        if var_true "${ZABBIX_ENABLE_AUTOREGISTER}" ; then
-            print_debug "Zabbix Agent - Enabling Auto Register"
-            sed -i "/^Include=.*/i HostMetadata=$(grep -h "# Autoregister=" "${ZABBIX_CONFIG_PATH}"/"${ZABBIX_CONFIG_FILE}".d/*.conf | cut -d = -f2 | xargs | tr " " ":" | sed 's/^/:/' | sed 's/$/:/')" "${ZABBIX_CONFIG_PATH}"/"${ZABBIX_CONFIG_FILE}"
-            if var_true "${ZABBIX_ENABLE_AUTOREGISTER_DNS}" ; then
-                print_debug "Zabbix Agent - Enabling Auto Register by DNS"
-                if [ -n "${ZABBIX_AUTOREGISTER_DNS_NAME}" ] ; then
-                    print_debug "Zabbix Autoregsiter DNS: Using ${ZABBIX_AUTOREGISTER_DNS_NAME} as hostname"
-                else
-                    ZABBIX_AUTOREGISTER_DNS_NAME="${ZABBIX_HOSTNAME}${ZABBIX_AUTOREGISTER_SUFFIX}"
-                fi
-                sed -i "/HostInterface=.*/d" "${ZABBIX_CONFIG_PATH}"/"${ZABBIX_CONFIG_FILE}"
-                sed -i "/^Include=.*/i HostInterface=${ZABBIX_AUTOREGISTER_DNS_NAME}" "${ZABBIX_CONFIG_PATH}"/"${ZABBIX_CONFIG_FILE}"
+        if [[ "${ZABBIX_SETUP_TYPE,,}" == auto ]] && var_true "${ZABBIX_ENABLE_AUTOREGISTER}"; then
+            config="${ZABBIX_CONFIG_PATH%/}/${ZABBIX_CONFIG_FILE}"
+            metadata=$(grep -h '^# Autoregister=' "${config}.d"/*.conf | cut -d= -f2- | paste -sd: -)
+            sed -i '/^HostMetadata=/d; /^HostInterface=/d' "$config" || exit 1
+            if [[ -n "$metadata" ]]; then printf 'HostMetadata=:%s:\n' "$metadata" >> "$config" || exit 1; fi
+            if var_true "${ZABBIX_ENABLE_AUTOREGISTER_DNS}"; then
+                printf 'HostInterface=%s\n' "${ZABBIX_AUTOREGISTER_DNS_NAME:-${ZABBIX_HOSTNAME}${ZABBIX_AUTOREGISTER_SUFFIX}}" >> "$config" || exit 1
             fi
         fi
 
-        chown -R "${ZABBIX_USER}":root "${ZABBIX_CONFIG_PATH}"
-        chmod -R 0755 "${ZABBIX_CONFIG_PATH}"
-
-        if var_true "${CONTAINER_ENABLE_FIREWALL}" && var_true "${CONTAINER_ENABLE_FAIL2BAN}" ; then
-            while [ ! -S "/var/run/fail2ban/fail2ban.sock" ] ; do
-                sleep 1
-            done
-             setfacl -m g:fail2ban:rwx /var/run/fail2ban/fail2ban.sock
-        fi
-
-        print_start "Starting Zabbix Agent (${zabbix_agent_type}) ${ZABBIX_VERSION}"
+        print_start "Starting ${zabbix_agent_type} agent: $("${zabbix_command}" -V | head -n1)"
         output_on
-        silent exec s6-setuidgid "${ZABBIX_USER}" ${zabbix_command}  -c "${ZABBIX_CONFIG_PATH}"/"${ZABBIX_CONFIG_FILE}" -f
+        silent exec s6-setuidgid "${ZABBIX_USER}" "${zabbix_command}" -c "${ZABBIX_CONFIG_PATH}"/"${ZABBIX_CONFIG_FILE}" -f
     ;;
 esac

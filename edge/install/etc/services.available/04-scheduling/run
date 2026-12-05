@@ -15,7 +15,7 @@ if var_true "${CONTAINER_ENABLE_LOGROTATE}" ; then
     sed -i "s|rotate .*|rotate ${LOGROTATE_RETAIN_DAYS}|g" /etc/logrotate.d/*
     sed -i "s|//|/|g" /etc/logrotate.d/*
     chown -R root:root /etc/logrotate.d
-    chmod -R 0644 /etc/logrotate.d
+    find /etc/logrotate.d -type f -exec chmod 0644 {} +
 fi
 
 liftoff
@@ -27,12 +27,15 @@ case "${CONTAINER_SCHEDULING_BACKEND}" in
       fi
 
       print_debug "Parsing all files from ${CONTAINER_SCHEDULING_LOCATION}"
-      temp_crontab=$(date +%s)
-      echo 'MAILTO=""' > $temp_crontab
-      if dir_empty "${CONTAINER_SCHEDULING_LOCATION}" ; then echo "# Intentionally empty" > "${CONTAINER_SCHEDULING_LOCATION}"/empty ; fi;
-      sed "/#/d" "${CONTAINER_SCHEDULING_LOCATION}"/* | awk 'NF' >> /tmp/.container/cron/${temp_crontab}
-      silent crontab -r
-      crontab /tmp/.container/cron/${temp_crontab}
+      temp_crontab=/tmp/.container/cron/crontab
+      {
+          printf 'MAILTO=""\n'
+          for job_file in "${CONTAINER_SCHEDULING_LOCATION}"/*; do
+              [[ -f $job_file ]] || continue
+              awk 'NF && $0 !~ /^[[:space:]]*#/' "$job_file" || exit 1
+          done
+      } > "$temp_crontab" || exit 1
+      crontab "$temp_crontab" || exit 1
 
       print_start "Starting cron"
       os=$(cat /etc/os-release |grep ^ID= | cut -d = -f2)

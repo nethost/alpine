@@ -67,45 +67,12 @@ if var_false "${CONTAINER_ENABLE_LOGSHIPPING}" ;  then
 else
     case "${CONTAINER_LOGSHIPPING_BACKEND,,}" in
         "fluent-bit" | "fluentbit" )
-            os=$(cat /etc/os-release |grep ^ID= | cut -d = -f2)
-            case ${os,,} in
-                "alpine" )
-                    archit="$(apk --print-arch)"
-                    case "$archit" in
-                        x86_64)
-                            osver=$(cat /etc/os-release | grep VERSION_ID | cut -d = -f 2 | cut -d . -f 2 | cut -d _ -f 1)
-                            if [ "${osver}" -ge 11 ] || [ "$osver" = "edge" ] || [ "$osver" = "17*" ]; then
-                                :
-                            else
-                                print_error "Sorry this functionality is not available on < Alpine 3.11 releases"
-                                service_stop "$(basename "$0")"
-                                liftoff
-                                exit 0
-                            fi
-                        ;;
-                        *)
-                            print_error "Sorry this functionality is not available on ${archit} architecture"
-                            service_stop "$(basename "$0")"
-                            liftoff
-                            exit
-                        ;;
-                    esac
-                ;;
-                "debian" | "ubuntu" )
-                    archit=$(dpkg --print-architecture) && \
-                    case "$archit" in \
-                        amd64)
-                            :
-                        ;;
-                        *)
-                            print_error "Sorry this functionality is not available on ${archit} architecture"
-                            service_stop "$(basename "$0")"
-                            liftoff
-                            exit
-                        ;;
-                    esac
-                ;;
-            esac
+            if ! command -v fluent-bit >/dev/null; then
+                print_error "Log shipping requires fluent-bit in PATH"
+                service_stop "$(basename "$0")"
+                liftoff
+                exit 1
+            fi
 
             if [ "${FLUENTBIT_SETUP_TYPE,,}" = "auto" ] ; then
                 print_debug "[logship] Configuring Fluent-bit agent"
